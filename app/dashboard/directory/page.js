@@ -17,6 +17,7 @@ import { firmTagsOf } from "../../../lib/directory";
 import MobileNav from "../../components/MobileNav";
 import { withoutTrashed } from "../../../lib/trash";
 import { claimCompany } from "../../../lib/directory";
+import { capitalizeWords } from "../../../lib/text";
 import { sameCompany, findSimilarCompanies, groupSimilarCompanies, groupSimilarPeople, groupIdOf } from "../../../lib/companyMatch";
 import { companyConflicts, personConflicts } from "../../../lib/directoryConflicts";
 import PageLoading from "../../components/PageLoading";
@@ -150,7 +151,7 @@ function DirectoryPageContent() {
   // Adding a firm that's already on file (even spelled a bit differently)
   // points to the existing one; a merely similar name asks first.
   const addCompany = async (force = false) => {
-    const name = newName.trim();
+    const name = capitalizeWords(newName.trim());
     if (!name) return setAddState({ problem: "Enter a company name." });
     // A firm goes in described, not as a bare name.
     if (!newTags.length) {

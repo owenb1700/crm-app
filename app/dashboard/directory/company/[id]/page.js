@@ -34,6 +34,7 @@ import { addressKey } from "../../../../../lib/addresses";
 import { withDollar } from "../../../../../lib/analytics";
 import PageLoading from "../../../../components/PageLoading";
 import BackButton from "../../../../components/BackButton";
+import { capitalizeWords } from "../../../../../lib/text";
 
 const SESSION_LENGTH_MS = 10 * 60 * 60 * 1000;
 
@@ -125,6 +126,7 @@ export default function CompanyDetail() {
 
   const [editingPersonId, setEditingPersonId] = useState(null);
   const [personEditData, setPersonEditData] = useState({});
+  const [savingPerson, setSavingPerson] = useState(false);
 
   // A name check waiting on the user: { kind: "company" | "person", message, onContinue }
   const [nameCheck, setNameCheck] = useState(null);
@@ -264,7 +266,7 @@ export default function CompanyDetail() {
   const saveEdit = async (force = false) => {
     setEditProblem("");
     setAttemptedSave(true);
-    const name = (editData.name || "").trim();
+    const name = capitalizeWords((editData.name || "").trim());
     if (!name) return setEditProblem("Company name is required.");
     const renamed = name !== company.name;
 
@@ -334,20 +336,21 @@ export default function CompanyDetail() {
 
   const addPerson = async (force = false) => {
     setAddProblem("");
-    if (!personName.trim()) return setAddProblem("Enter a name.");
-    const same = people.find(p => samePerson(p.name, personName));
+    const name = capitalizeWords(personName.trim());
+    if (!name) return setAddProblem("Enter a name.");
+    const same = people.find(p => samePerson(p.name, name));
     if (same) return setAddProblem(`${same.name} is already listed at ${company.name}. Edit their entry to add details.`);
-    const similar = findSimilarPeople(people, personName);
+    const similar = findSimilarPeople(people, name);
     if (similar.length && !force) {
       return setNameCheck({
-        message: `${similar.map(p => p.name).join(" and ")} ${similar.length === 1 ? "is" : "are"} already listed at ${company.name}. Is "${personName.trim()}" someone else?`,
+        message: `${similar.map(p => p.name).join(" and ")} ${similar.length === 1 ? "is" : "are"} already listed at ${company.name}. Is "${name}" someone else?`,
         confirmLabel: "Yes, add them",
         onContinue: () => { setNameCheck(null); addPerson(true); }
       });
     }
 
     await addDoc(collection(db, "contacts"), {
-      name: personName.trim(),
+      name,
       title: personTitle || null,
       emails: personEmails.map(e => e.trim()).filter(Boolean),
       phones: personPhones.map(p => p.trim()).filter(Boolean),
@@ -368,6 +371,7 @@ export default function CompanyDetail() {
   };
 
   const startEditPerson = (p) => {
+    setPersonProblem("");
     setEditingPersonId(p.id);
     setPersonEditData({
       name: p.name || "",
@@ -380,14 +384,15 @@ export default function CompanyDetail() {
 
   const savePerson = async (force = false) => {
     setPersonProblem("");
-    if (!personEditData.name.trim()) return setPersonProblem("Enter a name.");
+    const name = capitalizeWords(personEditData.name.trim());
+    if (!name) return setPersonProblem("Enter a name.");
     const others = people.filter(p => p.id !== editingPersonId);
-    const same = others.find(p => samePerson(p.name, personEditData.name));
+    const same = others.find(p => samePerson(p.name, name));
     if (same) return setPersonProblem(`${same.name} is already listed at ${company.name}.`);
-    const similar = findSimilarPeople(others, personEditData.name);
+    const similar = findSimilarPeople(others, name);
     if (similar.length && !force) {
       return setNameCheck({
-        message: `${similar.map(p => p.name).join(" and ")} ${similar.length === 1 ? "is" : "are"} already listed at ${company.name}. Save "${personEditData.name.trim()}" as a different person?`,
+        message: `${similar.map(p => p.name).join(" and ")} ${similar.length === 1 ? "is" : "are"} already listed at ${company.name}. Save "${name}" as a different person?`,
         confirmLabel: "Save anyway",
         onContinue: () => { setNameCheck(null); savePerson(true); }
       });
@@ -399,29 +404,36 @@ export default function CompanyDetail() {
     const emails = (personEditData.emails || []).map(e => e.trim()).filter(Boolean);
     const phones = (personEditData.phones || []).map(p => p.trim()).filter(Boolean);
 
-    await updateDoc(doc(db, "contacts", editingPersonId), {
-      name: personEditData.name,
-      title: personEditData.title || null,
-      emails,
-      phones,
-      notes: personEditData.notes || null
-    });
+    setSavingPerson(true);
+    try {
+      await updateDoc(doc(db, "contacts", editingPersonId), {
+        name,
+        title: personEditData.title || null,
+        emails,
+        phones,
+        notes: personEditData.notes || null
+      });
 
-    // Push the update out to every project/pipeline entry (including
-    // bidding rows) that already captured this person, so they stop
-    // showing a stale snapshot of the old name/email/phone. Those entries
-    // only hold a single email/phone each, so they get the primary one.
-    await propagateContactUpdate({
-      companyName: company.name,
-      oldContactName: oldName,
-      newContactName: personEditData.name,
-      email: emails[0] || null,
-      phone: phones[0] || null
-    });
+      // Push the update out to every project/pipeline entry (including
+      // bidding rows) that already captured this person, so they stop
+      // showing a stale snapshot of the old name/email/phone. Those entries
+      // only hold a single email/phone each, so they get the primary one.
+      await propagateContactUpdate({
+        companyName: company.name,
+        oldContactName: oldName,
+        newContactName: name,
+        email: emails[0] || null,
+        phone: phones[0] || null
+      });
 
-    setEditingPersonId(null);
-    setPersonEditData({});
-    await loadCompany();
+      setEditingPersonId(null);
+      setPersonEditData({});
+      await loadCompany();
+    } catch (err) {
+      setPersonProblem(`Couldn't save this person: ${err.message}`);
+    } finally {
+      setSavingPerson(false);
+    }
   };
 
   const openReview = (target) => {
@@ -670,8 +682,8 @@ export default function CompanyDetail() {
                   <textarea className="field" placeholder="Notes" style={{ width: "100%", height: 60 }} value={personEditData.notes} onChange={e => setPersonEditData({ ...personEditData, notes: e.target.value })} />
                   {personProblem && <p className="settings-status is-error">⚠ {personProblem}</p>}
                   <div style={{ display: "flex", gap: 8 }}>
-                    <button className="btn btn-primary" onClick={() => savePerson(false)}>Save</button>
-                    <button className="btn btn-secondary" onClick={() => setEditingPersonId(null)}>Cancel</button>
+                    <button className="btn btn-primary" disabled={savingPerson} onClick={() => savePerson(false)}>{savingPerson ? "Saving…" : "Save"}</button>
+                    <button className="btn btn-secondary" disabled={savingPerson} onClick={() => setEditingPersonId(null)}>Cancel</button>
                   </div>
                 </div>
               ) : (
