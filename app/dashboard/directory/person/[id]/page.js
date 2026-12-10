@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { onAuthStateChanged, signOut } from "firebase/auth";
-import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, updateDoc } from "firebase/firestore";
+import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, updateDoc, where } from "firebase/firestore";
 import { auth, db } from "../../../../../lib/firebase";
 import { withoutTrashed } from "../../../../../lib/trash";
 import { historyForPerson, countsByKind } from "../../../../../lib/personHistory";
@@ -43,6 +43,7 @@ function PersonPageContent() {
   const [projects, setProjects] = useState([]);
   const [pipeline, setPipeline] = useState([]);
   const [parts, setParts] = useState([]);
+  const [myReminders, setMyReminders] = useState([]);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -96,18 +97,24 @@ function PersonPageContent() {
             .sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")))
         );
 
-        const [companySnap, projectsSnap, pipelineSnap, partsSnap, usersSnap] = await Promise.all([
+        const [companySnap, projectsSnap, pipelineSnap, partsSnap, usersSnap, remindersSnap] = await Promise.all([
           record.companyId ? getDoc(doc(db, "companies", record.companyId)) : Promise.resolve(null),
           getDocs(collection(db, "customers")),
           getDocs(collection(db, "pipeline")),
           getDocs(collection(db, "parts")),
-          getDocs(collection(db, "users"))
+          getDocs(collection(db, "users")),
+          getDocs(query(collection(db, "reminders"), where("userId", "==", user.uid)))
         ]);
         if (companySnap?.exists()) setCompany({ id: companySnap.id, ...companySnap.data() });
         setProjects(withoutTrashed(projectsSnap.docs.map(d => ({ id: d.id, ...d.data() }))));
         setPipeline(withoutTrashed(pipelineSnap.docs.map(d => ({ id: d.id, ...d.data() }))));
         setParts(withoutTrashed(partsSnap.docs.map(d => ({ id: d.id, ...d.data() }))));
         setUsers(usersSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+        // Reminders are private -- this is only ever the signed-in viewer's
+        // own, never a teammate's. A reminder tagged with this person
+        // belongs in their history the same as any project or pipeline
+        // entry would.
+        setMyReminders(remindersSnap.docs.map(d => ({ id: d.id, ...d.data() })));
         setLoaded(true);
       } catch (err) {
         setLoadError(err.message || "Something went wrong loading this person.");
@@ -124,8 +131,8 @@ function PersonPageContent() {
   const firmName = company?.name || person?.companyName || "";
 
   const history = useMemo(
-    () => (person ? historyForPerson({ person: person.name, firmName, projects, pipeline, parts }) : []),
-    [person, firmName, projects, pipeline, parts]
+    () => (person ? historyForPerson({ person: person.name, firmName, projects, pipeline, parts, reminders: myReminders }) : []),
+    [person, firmName, projects, pipeline, parts, myReminders]
   );
   const counts = countsByKind(history);
   const historyColumns = {
@@ -224,11 +231,11 @@ function PersonPageContent() {
           <h1 className="dashboard-title">{person.name}</h1>
         </div>
         <div className="dashboard-header-actions">
-          {company && (
-            <button className="btn btn-secondary" onClick={() => router.push(`/dashboard/directory/company/${company.id}`)}>
-              ← Back to {company.name}
-            </button>
-          )}
+          <BackButton
+            fallback={company ? `/dashboard/directory/company/${company.id}` : "/dashboard/directory"}
+            fallbackLabel={company ? company.name : "Directory"}
+            arrow
+          />
           <DashboardHeader uid={uid} />
         </div>
       </div>

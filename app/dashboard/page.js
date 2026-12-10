@@ -23,7 +23,7 @@ import {
   query,
   where
 } from "firebase/firestore";
-import { ensureCompanyAndContactBatch, OWNER_CATEGORY, firmTypeOf, BUILDING_SECTORS, WORK_TYPES } from "../../lib/directory";
+import { ensureCompanyAndContactBatch, ensureCompanyAndContact, OWNER_CATEGORY, firmTypeOf, BUILDING_SECTORS, WORK_TYPES, primaryEmail, primaryPhone } from "../../lib/directory";
 import { isPipelineBidAlertFor, isWonFollowUpFor, isProjectCheckInFor, isPipelineCheckInFor, wasMineOnPipeline, wasMineOnProject } from "../../lib/alertRecipients";
 import { bidderDirectoryEntries } from "../../lib/bidders";
 import JobPicker from "../components/JobPicker";
@@ -43,7 +43,8 @@ import MobileNav from "../components/MobileNav";
 import { LeadTimeSummary } from "../components/LeadTimeFields";
 import EditUserModal from "../components/EditUserModal";
 import { PERMISSION_DEFS, DEFAULT_PERMISSIONS, defaultPermissionsFor, roleLabel, accessSummary, canEnterForOthers } from "../../lib/permissions";
-import { FirmSelect } from "../components/DirectoryPickers";
+import { FirmSelect, PersonSelect, peopleAtFirm, findPerson } from "../components/DirectoryPickers";
+import AddressAutocomplete from "../components/AddressAutocomplete";
 import ViewTabs from "../components/ViewTabs";
 import RecordNotes from "../components/RecordNotes";
 import { buildCalendarWeeks, weekendColumnsFor, visibleCalendarDays, columnLabels, startOfWeek, dateKey, calendarKeyFor as calendarDayKeyFor } from "../../lib/calendarDays";
@@ -555,14 +556,33 @@ export default function Dashboard() {
 
   // A reminder's attached job as a JobPicker key ("project:<id>" / "pipeline:<id>").
   const openNewReminder = () => {
-    setReminderForm({ subject: "", date: toLocalDateKey(new Date()), notes: "", job: "" });
+    setReminderForm({
+      subject: "", date: toLocalDateKey(new Date()), notes: "", job: "",
+      showContact: false, company: "", contact: "", email: "", phone: "", address: ""
+    });
   };
 
   const jobKeyOf = (r) =>
     (r.projectId ? `project:${r.projectId}` : r.pipelineId ? `pipeline:${r.pipelineId}` : r.partId ? `part:${r.partId}` : "");
 
   const openEditReminder = (r) => {
-    setReminderForm({ id: r.id, subject: r.subject || "", date: r.date || toLocalDateKey(new Date()), notes: r.notes || "", job: jobKeyOf(r) });
+    setReminderForm({
+      id: r.id, subject: r.subject || "", date: r.date || toLocalDateKey(new Date()), notes: r.notes || "", job: jobKeyOf(r),
+      showContact: !!(r.companyName || r.contactName || r.address),
+      company: r.companyName || "", contact: r.contactName || "", email: r.contactEmail || "", phone: r.contactPhone || "", address: r.address || ""
+    });
+  };
+
+  const contactsForReminderCompany = (name) => peopleAtFirm(contacts, name, companies);
+
+  const handleReminderContactChange = (value) => {
+    const match = findPerson(contactsForReminderCompany(reminderForm.company), value);
+    setReminderForm(prev => ({
+      ...prev,
+      contact: value,
+      email: match ? primaryEmail(match) : prev.email,
+      phone: match ? primaryPhone(match) : prev.phone
+    }));
   };
 
   const saveReminder = async () => {
@@ -581,10 +601,34 @@ export default function Dashboard() {
       partId: jobKind === "part" ? jobId : null
     };
 
+    // Attaching a company and contact teaches the Directory about them the
+    // same way saving a new project or pipeline entry does -- a typed-in
+    // firm or person that isn't on file yet gets created, and an existing
+    // one is matched rather than duplicated (see ensureCompanyAndContact).
+    const companyName = reminderForm.showContact ? reminderForm.company.trim() : "";
+    const contactName = reminderForm.showContact ? reminderForm.contact.trim() : "";
+    const contactEmail = reminderForm.showContact ? reminderForm.email.trim() : "";
+    const contactPhone = reminderForm.showContact ? reminderForm.phone.trim() : "";
+    const address = reminderForm.showContact ? reminderForm.address.trim() : "";
+    const contactFields = {
+      companyName: companyName || null,
+      contactName: contactName || null,
+      contactEmail: contactEmail || null,
+      contactPhone: contactPhone || null,
+      address: address || null
+    };
+
     setSavingReminder(true);
     try {
+      if (companyName) {
+        await ensureCompanyAndContact({
+          companies, contacts, companyName, category: "Contractor", salespersonId: uid,
+          contactName, email: contactEmail, phone: contactPhone, uid
+        });
+      }
+
       if (reminderForm.id) {
-        await updateDoc(doc(db, "reminders", reminderForm.id), { subject, date, notes, ...job });
+        await updateDoc(doc(db, "reminders", reminderForm.id), { subject, date, notes, ...job, ...contactFields });
       } else {
         await addDoc(collection(db, "reminders"), {
           userId: uid,
@@ -592,12 +636,14 @@ export default function Dashboard() {
           date,
           notes,
           ...job,
+          ...contactFields,
           createdAt: new Date().toISOString()
         });
       }
       setReminderForm(null);
       showToast(reminderForm.id ? "Reminder updated" : `Reminder added for ${date}`);
       await loadReminders(uid);
+      if (companyName) await loadDirectory();
     } catch (err) {
       setReminderProblem(`Couldn't save this reminder: ${err.message}`);
     } finally {
@@ -2267,6 +2313,8 @@ export default function Dashboard() {
               <>
                 <span className="role-badge" style={{ marginTop: 4 }}><Icon name="bell" size={11} /> Reminder</span>
                 {(c.projectId || c.pipelineId || c.partId) && <div className="customer-meta" style={{ marginTop: 4 }}>For {jobTitleOf(c)}</div>}
+                {c.companyName && <div className="customer-meta" style={{ marginTop: 4 }}>{c.contactName ? `${c.contactName} at ${c.companyName}` : c.companyName}</div>}
+                {c.address && <div className="customer-meta" style={{ marginTop: 4 }}>{c.address}</div>}
               </>
             ) : (
               c.category && <span className="role-badge" style={{ marginTop: 4 }}>{normalizeCategory(c.category)}</span>
@@ -2402,6 +2450,8 @@ export default function Dashboard() {
           <div className="customer-name">{r.subject}</div>
           <span className="role-badge" style={{ marginTop: 6 }}><Icon name="bell" size={11} /> Reminder</span>
           {(r.projectId || r.pipelineId) && <div className="customer-meta" style={{ marginTop: 4 }}>For {jobTitleOf(r)}</div>}
+          {r.companyName && <div className="customer-meta" style={{ marginTop: 4 }}>{r.contactName ? `${r.contactName} at ${r.companyName}` : r.companyName}</div>}
+          {r.address && <div className="customer-meta" style={{ marginTop: 4 }}>{r.address}</div>}
           <div className="customer-dates">Due: {r.date}</div>
         </div>
         <div className="customer-card-middle customer-notes-preview">
@@ -3791,7 +3841,10 @@ export default function Dashboard() {
 
       {reminderForm && (
         <div className="modal-overlay" onClick={() => setReminderForm(null)}>
-          <div className="modal-card" onClick={e => e.stopPropagation()}>
+          {/* Wider once the company/contact block is open -- cramming
+              Firm/Contact/Email/Phone/Address into the default 420px modal
+              is what made it feel scrunched together. */}
+          <div className={`modal-card${reminderForm.showContact ? " modal-wide" : ""}`} onClick={e => e.stopPropagation()}>
             <button className="modal-close" onClick={() => setReminderForm(null)}>✕</button>
             <h3 className="modal-title">{reminderForm.id ? "Reminder" : "Add Reminder"}</h3>
             <p className="modal-subtitle" style={{ marginBottom: 12 }}>Only you can see your reminders.</p>
@@ -3823,6 +3876,72 @@ export default function Dashboard() {
                 Attached to {jobTitleOf({ projectId: reminderForm.job.startsWith("project:") ? reminderForm.job.slice(8) : null, pipelineId: reminderForm.job.startsWith("pipeline:") ? reminderForm.job.slice(9) : null })} (no longer active).{" "}
                 <button type="button" className="link-muted" style={{ background: "none", border: "none", padding: 0, cursor: "pointer" }} onClick={() => setReminderForm({ ...reminderForm, job: "" })}>Remove</button>
               </p>
+            )}
+
+            {/* Not every reminder is about a job already on file -- this
+                is for the ones that are about a person: who to call, at
+                which firm. It uses the exact same firm/contact matching
+                a new project or pipeline entry does (so "ABC Mechanical,
+                Inc." finds "ABC Mechanical" instead of making a second
+                one), and saving teaches the Directory about them the same
+                way too -- a firm or person typed fresh here is on file
+                afterward, same as from any other form. */}
+            {reminderForm.showContact ? (
+              <div style={{ marginTop: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <label className="field-label" style={{ margin: 0 }}>Company, contact or address</label>
+                  <button
+                    type="button"
+                    className="link-muted"
+                    style={{ background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                    onClick={() => setReminderForm({ ...reminderForm, showContact: false, company: "", contact: "", email: "", phone: "" })}
+                  >
+                    Remove
+                  </button>
+                </div>
+                <div className="form-grid-2">
+                  <div>
+                    <label className="field-label" htmlFor="reminder-company">Company</label>
+                    <FirmSelect
+                      id="reminder-company"
+                      companies={companies}
+                      category="Contractor"
+                      value={reminderForm.company}
+                      onChange={v => setReminderForm({ ...reminderForm, company: v })}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="reminder-contact">Contact</label>
+                    <PersonSelect
+                      id="reminder-contact"
+                      people={contactsForReminderCompany(reminderForm.company)}
+                      value={reminderForm.contact}
+                      onChange={handleReminderContactChange}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="reminder-contact-email">Email</label>
+                    <input id="reminder-contact-email" className="field" autoComplete="off" value={reminderForm.email} onChange={e => setReminderForm({ ...reminderForm, email: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="reminder-contact-phone">Phone</label>
+                    <input id="reminder-contact-phone" className="field" autoComplete="off" value={reminderForm.phone} onChange={e => setReminderForm({ ...reminderForm, phone: e.target.value })} />
+                  </div>
+                </div>
+                <div style={{ marginTop: 12 }}>
+                  <label className="field-label" htmlFor="reminder-address">Address (optional)</label>
+                  <AddressAutocomplete
+                    id="reminder-address"
+                    placeholder="Where this is about, if anywhere"
+                    value={reminderForm.address}
+                    onChange={v => setReminderForm({ ...reminderForm, address: v })}
+                  />
+                </div>
+              </div>
+            ) : (
+              <button type="button" className="btn btn-secondary" style={{ marginTop: 12 }} onClick={() => setReminderForm({ ...reminderForm, showContact: true })}>
+                + Attach a Company, Contact or Address
+              </button>
             )}
 
             <label className="field-label" htmlFor="reminder-notes">Notes (optional)</label>

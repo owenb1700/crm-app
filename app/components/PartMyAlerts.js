@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { addDoc, collection, deleteDoc, doc, getDocs, query, where } from "firebase/firestore";
+import { addDoc, collection, deleteDoc, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
 import { db } from "../../lib/firebase";
 import { localDateKey } from "../../lib/closedProjects";
+import { completedPayload, openOnly, doneOnly, describeDone } from "../../lib/reminders";
+import ConfirmDialog from "./ConfirmDialog";
+import Icon from "./Icon";
 
 // Your own alert dates for one parts request. Parts raise nothing on their
 // own -- nobody is emailed, nobody's calendar fills up because someone
@@ -17,6 +20,7 @@ export default function PartMyAlerts({ part, uid }) {
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [ask, setAsk] = useState(null);
 
   const load = async () => {
     try {
@@ -70,6 +74,22 @@ export default function PartMyAlerts({ part, uid }) {
     }
   };
 
+  const complete = (r) => setAsk({
+    subject: r.subject || r.date,
+    onConfirm: () => reallyComplete(r)
+  });
+
+  const reallyComplete = async (r) => {
+    setAsk(null);
+    setError("");
+    try {
+      await updateDoc(doc(db, "reminders", r.id), completedPayload(uid));
+      setAlerts(prev => prev.map(x => (x.id === r.id ? { ...x, ...completedPayload(uid) } : x)));
+    } catch (err) {
+      setError(`Couldn't complete the reminder: ${err.message}`);
+    }
+  };
+
   const today = localDateKey(new Date());
 
   return (
@@ -84,7 +104,7 @@ export default function PartMyAlerts({ part, uid }) {
       {loadError && <p className="settings-status is-error">⚠ Couldn&apos;t load your alerts: {loadError}</p>}
       {!loadError && alerts.length === 0 && <p className="private-note-hint">You haven&apos;t set any alerts for this request.</p>}
 
-      {alerts.map(a => (
+      {openOnly(alerts).map(a => (
         <div key={a.id} className="notes-history-item notes-history-row">
           <div>
             <div>
@@ -93,9 +113,28 @@ export default function PartMyAlerts({ part, uid }) {
             </div>
             {a.notes && <div className="notes-history-date" style={{ whiteSpace: "pre-wrap" }}>{a.notes}</div>}
           </div>
-          <button className="btn btn-secondary" onClick={() => remove(a.id)}>Remove</button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-primary" onClick={() => complete(a)}>Complete</button>
+            <button className="btn btn-secondary" onClick={() => remove(a.id)}>Remove</button>
+          </div>
         </div>
       ))}
+
+      {/* Finished ones read as a log of what was chased and when, instead
+          of Remove being the only way to clear one -- which used to erase
+          it for good. Still private: these are your own reminders. */}
+      {doneOnly(alerts).length > 0 && (
+        <>
+          <h4 className="field-label" style={{ marginTop: 14 }}>Done ({doneOnly(alerts).length})</h4>
+          {doneOnly(alerts).map(a => (
+            <div key={a.id} className="notes-history-item is-done">
+              <div><Icon name="check" size={12} className="mark mark-won" /> {a.date}</div>
+              <div className="notes-history-date">{describeDone(a)}</div>
+              {a.notes && <div className="notes-history-date" style={{ whiteSpace: "pre-wrap" }}>{a.notes}</div>}
+            </div>
+          ))}
+        </>
+      )}
 
       <div className="my-alert-add">
         <div>
@@ -117,6 +156,17 @@ export default function PartMyAlerts({ part, uid }) {
         <button className="btn btn-primary" disabled={saving} onClick={add}>{saving ? "Adding…" : "Add Reminder"}</button>
       </div>
       {error && <p className="settings-status is-error">{error}</p>}
+
+      {ask && (
+        <ConfirmDialog
+          title="Mark this reminder complete?"
+          confirmLabel="Mark complete"
+          onCancel={() => setAsk(null)}
+          onConfirm={ask.onConfirm}
+        >
+          <p>&quot;{ask.subject}&quot; moves to Done. It stays on this request and on your calendar on the day it was due.</p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

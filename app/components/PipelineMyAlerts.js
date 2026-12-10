@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { addDoc, collection, deleteDoc, doc, getDocs, query, where } from "firebase/firestore";
+import { addDoc, collection, deleteDoc, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
 import { db } from "../../lib/firebase";
 import { localDateKey } from "../../lib/closedProjects";
 import { remindableTeam, describeTeam } from "../../lib/pipelinePeople";
 import { personName } from "../../lib/people";
+import { completedPayload, openOnly, doneOnly, describeDone } from "../../lib/reminders";
+import ConfirmDialog from "./ConfirmDialog";
+import Icon from "./Icon";
 
 // A signed-in user's own alert dates for one pipeline entry. They're stored
 // as that user's private reminders (with pipelineId set), so they show up on
@@ -19,6 +22,7 @@ export default function PipelineMyAlerts({ pipeline, uid, users = [] }) {
   const [remindAll, setRemindAll] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [ask, setAsk] = useState(null);
 
   // Everyone on the entry, minus me -- I get the reminder either way.
   const team = remindableTeam(pipeline, users).filter(u => u.id !== uid);
@@ -91,6 +95,22 @@ export default function PipelineMyAlerts({ pipeline, uid, users = [] }) {
     }
   };
 
+  const complete = (r) => setAsk({
+    subject: r.subject || r.date,
+    onConfirm: () => reallyComplete(r)
+  });
+
+  const reallyComplete = async (r) => {
+    setAsk(null);
+    setError("");
+    try {
+      await updateDoc(doc(db, "reminders", r.id), completedPayload(uid));
+      setAlerts(prev => prev.map(x => (x.id === r.id ? { ...x, ...completedPayload(uid) } : x)));
+    } catch (err) {
+      setError(`Couldn't complete the reminder: ${err.message}`);
+    }
+  };
+
   const today = localDateKey(new Date());
 
   return (
@@ -104,7 +124,7 @@ export default function PipelineMyAlerts({ pipeline, uid, users = [] }) {
       {loadError && <p className="settings-status is-error">⚠ Couldn't load your reminders: {loadError}</p>}
       {!loadError && alerts.length === 0 && <p className="private-note-hint">You haven't added any reminders for this entry.</p>}
 
-      {alerts.map(a => (
+      {openOnly(alerts).map(a => (
         <div key={a.id} className="notes-history-item notes-history-row">
           <div>
             <div>
@@ -114,9 +134,28 @@ export default function PipelineMyAlerts({ pipeline, uid, users = [] }) {
             {a.subject && a.subject !== `Pipeline: ${pipeline.title}` && <div>{a.subject}</div>}
             {a.notes && <div className="notes-history-date" style={{ whiteSpace: "pre-wrap" }}>{a.notes}</div>}
           </div>
-          <button className="btn btn-secondary" onClick={() => remove(a.id)}>Remove</button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-primary" onClick={() => complete(a)}>Complete</button>
+            <button className="btn btn-secondary" onClick={() => remove(a.id)}>Remove</button>
+          </div>
         </div>
       ))}
+
+      {/* Finished ones read as a log of what was chased and when, instead
+          of Remove being the only way to clear one -- which used to erase
+          it for good. Still private: these are your own reminders. */}
+      {doneOnly(alerts).length > 0 && (
+        <>
+          <h4 className="field-label" style={{ marginTop: 14 }}>Done ({doneOnly(alerts).length})</h4>
+          {doneOnly(alerts).map(a => (
+            <div key={a.id} className="notes-history-item is-done">
+              <div><Icon name="check" size={12} className="mark mark-won" /> {a.subject && a.subject !== `Pipeline: ${pipeline.title}` ? a.subject : a.date}</div>
+              <div className="notes-history-date">{describeDone(a)}</div>
+              {a.notes && <div className="notes-history-date" style={{ whiteSpace: "pre-wrap" }}>{a.notes}</div>}
+            </div>
+          ))}
+        </>
+      )}
 
       <div className="my-alert-add">
         <div>
@@ -162,6 +201,17 @@ export default function PipelineMyAlerts({ pipeline, uid, users = [] }) {
 
       {notice && <p className="private-note-hint">{notice}</p>}
       {error && <p className="settings-status is-error">{error}</p>}
+
+      {ask && (
+        <ConfirmDialog
+          title="Mark this reminder complete?"
+          confirmLabel="Mark complete"
+          onCancel={() => setAsk(null)}
+          onConfirm={ask.onConfirm}
+        >
+          <p>&quot;{ask.subject}&quot; moves to Done. It stays on this entry and on your calendar on the day it was due.</p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

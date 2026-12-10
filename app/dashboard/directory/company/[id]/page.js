@@ -102,6 +102,7 @@ export default function CompanyDetail() {
   const [company, setCompany] = useState(null);
   const [people, setPeople] = useState([]);
   const [parts, setParts] = useState([]);
+  const [myReminders, setMyReminders] = useState([]);
   const [historySort, setHistorySort] = useState({ key: "date", direction: "desc" });
   const [users, setUsers] = useState([]);
   const [projects, setProjects] = useState([]);
@@ -148,10 +149,10 @@ export default function CompanyDetail() {
     return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
   };
 
-  const historyRows = (name) => historyForFirm({ firmName: name, projects, pipeline: pipelineJobs, parts });
+  const historyRows = (name) => historyForFirm({ firmName: name, projects, pipeline: pipelineJobs, parts, reminders: myReminders });
   const personIdFor = (name) => people.find(p => samePerson(p.name, name))?.id;
 
-  const loadCompany = async () => {
+  const loadCompany = async (currentUid = uid) => {
     const snap = await getDoc(doc(db, "companies", companyId));
     if (!snap.exists()) {
       setNotFound(true);
@@ -160,17 +161,22 @@ export default function CompanyDetail() {
     const data = { id: snap.id, ...snap.data() };
     setCompany(data);
 
-    const [peopleSnap, customersSnap, pipelineSnap, usersSnap, partsSnap, allContactsSnap] = await Promise.all([
+    const [peopleSnap, customersSnap, pipelineSnap, usersSnap, partsSnap, allContactsSnap, remindersSnap] = await Promise.all([
       getDocs(query(collection(db, "contacts"), where("companyId", "==", companyId))),
       getDocs(collection(db, "customers")),
       getDocs(collection(db, "pipeline")),
       getDocs(collection(db, "users")),
       getDocs(collection(db, "parts")),
-      getDocs(collection(db, "contacts"))
+      getDocs(collection(db, "contacts")),
+      currentUid ? getDocs(query(collection(db, "reminders"), where("userId", "==", currentUid))) : Promise.resolve(null)
     ]);
     setAllContacts(allContactsSnap.docs.map(d => ({ id: d.id, ...d.data() })));
     setParts(withoutTrashed(partsSnap.docs.map(d => ({ id: d.id, ...d.data() }))));
     setUsers(usersSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+    // Reminders are private -- this is only ever the signed-in viewer's own,
+    // never a teammate's. A reminder tagged with this firm belongs in its
+    // history the same as any project or pipeline entry would.
+    if (remindersSnap) setMyReminders(remindersSnap.docs.map(d => ({ id: d.id, ...d.data() })));
 
     setPeople(peopleSnap.docs.map(d => ({ id: d.id, ...d.data() })));
 
@@ -231,7 +237,7 @@ export default function CompanyDetail() {
 
         setIsAdmin(profileSnap.data().role === "admin");
 
-        await loadCompany();
+        await loadCompany(user.uid);
       } catch (err) {
         setLoadError(err.message || "Something went wrong loading this company.");
       }

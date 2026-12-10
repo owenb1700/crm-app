@@ -7,6 +7,9 @@ import { addDoc, collection, doc, getDoc, getDocs, query, updateDoc, where } fro
 import { auth, db } from "../../../lib/firebase";
 import { localDateKey, weekdayKey } from "../../../lib/closedProjects";
 import { withoutTrashed } from "../../../lib/trash";
+import { ensureCompanyAndContact, primaryEmail, primaryPhone } from "../../../lib/directory";
+import { FirmSelect, PersonSelect, peopleAtFirm, findPerson } from "../../components/DirectoryPickers";
+import AddressAutocomplete from "../../components/AddressAutocomplete";
 import DashboardHeader from "../../components/DashboardHeader";
 import MobileNav from "../../components/MobileNav";
 import JobPicker from "../../components/JobPicker";
@@ -25,7 +28,76 @@ const fromKey = (key) => {
   return new Date(y, m - 1, d);
 };
 
-const blankForm = () => ({ subject: "", date: localDateKey(new Date()), notes: "", job: "" });
+const blankForm = () => ({ subject: "", date: localDateKey(new Date()), notes: "", job: "", showContact: false, company: "", contact: "", email: "", phone: "", address: "" });
+
+// Not every reminder is about a job already on file -- this is for the
+// ones that are about a person: who to call, at which firm. Shared by the
+// add form and the inline edit form, since both need the exact same
+// firm/contact matching a new project or pipeline entry uses.
+function ContactAttachFields({ idPrefix, value, onChange, companies, contacts }) {
+  const contactsForCompany = (name) => peopleAtFirm(contacts, name, companies);
+
+  const handleContactChange = (v) => {
+    const match = findPerson(contactsForCompany(value.company), v);
+    onChange({
+      ...value,
+      contact: v,
+      email: match ? primaryEmail(match) : value.email,
+      phone: match ? primaryPhone(match) : value.phone
+    });
+  };
+
+  if (!value.showContact) {
+    return (
+      <button type="button" className="btn btn-secondary" style={{ marginTop: 12 }} onClick={() => onChange({ ...value, showContact: true })}>
+        + Attach a Company, Contact or Address
+      </button>
+    );
+  }
+
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <label className="field-label" style={{ margin: 0 }}>Company, contact or address</label>
+        <button
+          type="button"
+          className="link-muted"
+          style={{ background: "none", border: "none", padding: 0, cursor: "pointer" }}
+          onClick={() => onChange({ ...value, showContact: false, company: "", contact: "", email: "", phone: "", address: "" })}
+        >
+          Remove
+        </button>
+      </div>
+      <div className="form-grid-2">
+        <div>
+          <label className="field-label" htmlFor={`${idPrefix}-company`}>Company</label>
+          <FirmSelect id={`${idPrefix}-company`} companies={companies} category="Contractor" value={value.company} onChange={v => onChange({ ...value, company: v })} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor={`${idPrefix}-contact`}>Contact</label>
+          <PersonSelect id={`${idPrefix}-contact`} people={contactsForCompany(value.company)} value={value.contact} onChange={handleContactChange} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor={`${idPrefix}-email`}>Email</label>
+          <input id={`${idPrefix}-email`} className="field" autoComplete="off" value={value.email} onChange={e => onChange({ ...value, email: e.target.value })} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor={`${idPrefix}-phone`}>Phone</label>
+          <input id={`${idPrefix}-phone`} className="field" autoComplete="off" value={value.phone} onChange={e => onChange({ ...value, phone: e.target.value })} />
+        </div>
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <label className="field-label" htmlFor={`${idPrefix}-address`}>Address (optional)</label>
+        <AddressAutocomplete
+          id={`${idPrefix}-address`}
+          placeholder="Where this is about, if anywhere"
+          value={value.address}
+          onChange={v => onChange({ ...value, address: v })}
+        />
+      </div>
+    </div>
+  );
+}
 
 // Every reminder of yours in one place: add, edit, follow up, or complete.
 // Reminders are private -- this only ever shows the signed-in user's own.
@@ -39,6 +111,8 @@ export default function RemindersPage() {
   const [customers, setCustomers] = useState([]);
   const [pipelineEntries, setPipelineEntries] = useState([]);
   const [parts, setParts] = useState([]);
+  const [companies, setCompanies] = useState([]);
+  const [contacts, setContacts] = useState([]);
   const [role, setRole] = useState(null);
 
   const [form, setForm] = useState(blankForm());
@@ -51,16 +125,20 @@ export default function RemindersPage() {
   const [error, setError] = useState("");
 
   const load = async (currentUid) => {
-    const [remindersSnap, customersSnap, pipelineSnap, partsSnap] = await Promise.all([
+    const [remindersSnap, customersSnap, pipelineSnap, partsSnap, companiesSnap, contactsSnap] = await Promise.all([
       getDocs(query(collection(db, "reminders"), where("userId", "==", currentUid))),
       getDocs(collection(db, "customers")),
       getDocs(collection(db, "pipeline")),
-      getDocs(collection(db, "parts"))
+      getDocs(collection(db, "parts")),
+      getDocs(collection(db, "companies")),
+      getDocs(collection(db, "contacts"))
     ]);
     setParts(withoutTrashed(partsSnap.docs.map(d => ({ id: d.id, ...d.data() }))));
     setReminders(remindersSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => String(a.date).localeCompare(String(b.date))));
     setCustomers(withoutTrashed(customersSnap.docs.map(d => ({ id: d.id, ...d.data() }))));
     setPipelineEntries(withoutTrashed(pipelineSnap.docs.map(d => ({ id: d.id, ...d.data() }))));
+    setCompanies(companiesSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+    setContacts(contactsSnap.docs.map(d => ({ id: d.id, ...d.data() })));
     setLoaded(true);
   };
 
@@ -160,18 +238,45 @@ export default function RemindersPage() {
     };
   };
 
+  // Attaching a company and contact teaches the Directory about them the
+  // same way saving a new project or pipeline entry does -- a typed-in
+  // firm or person not on file yet gets created, and an existing one is
+  // matched rather than duplicated (see ensureCompanyAndContact).
+  const contactFieldsFrom = async (f) => {
+    const companyName = f.showContact ? f.company.trim() : "";
+    const contactName = f.showContact ? f.contact.trim() : "";
+    const email = f.showContact ? f.email.trim() : "";
+    const phone = f.showContact ? f.phone.trim() : "";
+    const address = f.showContact ? f.address.trim() : "";
+    if (companyName) {
+      await ensureCompanyAndContact({
+        companies, contacts, companyName, category: "Contractor", salespersonId: uid,
+        contactName, email, phone, uid
+      });
+    }
+    return {
+      companyName: companyName || null,
+      contactName: contactName || null,
+      contactEmail: email || null,
+      contactPhone: phone || null,
+      address: address || null
+    };
+  };
+
   const addReminder = async () => {
     const subject = form.subject.trim();
     if (!subject) return setError("Enter a subject for this reminder");
     setSaving(true);
     setError("");
     try {
+      const contactFields = await contactFieldsFrom(form);
       await addDoc(collection(db, "reminders"), {
         userId: uid,
         subject,
         date: form.date,
         notes: form.notes.trim() || null,
         ...jobFields(form.job),
+        ...contactFields,
         createdAt: new Date().toISOString()
       });
       setForm(blankForm());
@@ -186,7 +291,11 @@ export default function RemindersPage() {
 
   const startEdit = (r) => {
     setEditingId(r.id);
-    setEditForm({ subject: r.subject || "", date: r.date || localDateKey(new Date()), notes: r.notes || "", job: jobKeyOf(r) });
+    setEditForm({
+      subject: r.subject || "", date: r.date || localDateKey(new Date()), notes: r.notes || "", job: jobKeyOf(r),
+      showContact: !!(r.companyName || r.contactName || r.address),
+      company: r.companyName || "", contact: r.contactName || "", email: r.contactEmail || "", phone: r.contactPhone || "", address: r.address || ""
+    });
   };
 
   const saveEdit = async () => {
@@ -195,11 +304,13 @@ export default function RemindersPage() {
     setSaving(true);
     setError("");
     try {
+      const contactFields = await contactFieldsFrom(editForm);
       await updateDoc(doc(db, "reminders", editingId), {
         subject,
         date: editForm.date,
         notes: editForm.notes.trim() || null,
-        ...jobFields(editForm.job)
+        ...jobFields(editForm.job),
+        ...contactFields
       });
       setEditingId(null);
       setNotice("Reminder updated");
@@ -281,6 +392,7 @@ export default function RemindersPage() {
           </div>
           <label className="field-label" htmlFor={`edit-job-${r.id}`}>Attached to a job (optional)</label>
           <JobPicker id={`edit-job-${r.id}`} options={jobOptions} value={editForm.job} onChange={v => setEditForm({ ...editForm, job: v })} />
+          <ContactAttachFields idPrefix={`edit-contact-${r.id}`} value={editForm} onChange={setEditForm} companies={companies} contacts={contacts} />
           <label className="field-label" htmlFor={`edit-notes-${r.id}`}>Notes (optional)</label>
           <textarea id={`edit-notes-${r.id}`} className="field" style={{ width: "100%", height: 70 }} value={editForm.notes} onChange={e => setEditForm({ ...editForm, notes: e.target.value })} />
           <div className="reminder-row-actions">
@@ -300,6 +412,8 @@ export default function RemindersPage() {
           <div className="notes-history-date">
             Due {r.date}
             {job && <> · for <a className="link-muted" href={job.href}>{job.name}</a></>}
+            {r.companyName && <> · {r.contactName ? `${r.contactName} at ${r.companyName}` : r.companyName}</>}
+            {r.address && <> · {r.address}</>}
           </div>
           {r.notes && <div className="reminder-row-notes">{r.notes}</div>}
         </div>
@@ -343,6 +457,7 @@ export default function RemindersPage() {
           </div>
           <label className="field-label" htmlFor="new-job">Attach to a job (optional)</label>
           <JobPicker id="new-job" options={jobOptions} value={form.job} onChange={v => setForm({ ...form, job: v })} />
+          <ContactAttachFields idPrefix="new-contact" value={form} onChange={setForm} companies={companies} contacts={contacts} />
           <label className="field-label" htmlFor="new-notes">Notes (optional)</label>
           <textarea id="new-notes" className="field" style={{ width: "100%", height: 70 }} value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} />
           <div className="reminder-row-actions">
