@@ -93,6 +93,7 @@ function ContactAttachFields({ idPrefix, value, onChange, companies, contacts })
           placeholder="Where this is about, if anywhere"
           value={value.address}
           onChange={v => onChange({ ...value, address: v })}
+          showNotApplicable={false}
         />
       </div>
     </div>

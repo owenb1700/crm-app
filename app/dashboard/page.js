@@ -3935,6 +3935,7 @@ export default function Dashboard() {
                     placeholder="Where this is about, if anywhere"
                     value={reminderForm.address}
                     onChange={v => setReminderForm({ ...reminderForm, address: v })}
+                    showNotApplicable={false}
                   />
                 </div>
               </div>

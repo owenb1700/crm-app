@@ -20,7 +20,7 @@ import { NOT_APPLICABLE, isNotApplicable, worthCorrecting, addressState, address
 // Google knows a tidier version of it that version is offered -- so the
 // same building doesn't end up on file three ways. Nothing is rewritten
 // without being asked.
-export default function AddressAutocomplete({ id, name, value, onChange, placeholder, className, onConfirmedChange }) {
+export default function AddressAutocomplete({ id, name, value, onChange, placeholder, className, onConfirmedChange, showNotApplicable = true }) {
   const inputRef = useRef(null);
   const autocompleteRef = useRef(null);
   // Buildings already worked at. Fetched once, the first time someone
@@ -143,27 +143,33 @@ export default function AddressAutocomplete({ id, name, value, onChange, placeho
           it stores the same "N/A" the rest of the app already treats as
           no address (see isNotApplicable) -- nothing downstream changed,
           only how this is offered. Paired with its input by nesting
-          rather than an id, since not every caller passes one. */}
-      <label className="export-notes-toggle" style={{ marginTop: 4, marginBottom: 0 }}>
-        <input
-          type="checkbox"
-          checked={isNotApplicable(value)}
-          onChange={e => {
-            if (e.target.checked) {
-              onChange(NOT_APPLICABLE);
-              setConfirmedState(false);
-              setTidier(null);
-            } else {
-              onChange("");
-              setConfirmedState(false);
-            }
-          }}
-        />
-        <span>
-          <strong>Not applicable</strong>
-          <span className="export-row-desc">This job doesn&apos;t have a street address.</span>
-        </span>
-      </label>
+          rather than an id, since not every caller passes one.
+
+          Skipped entirely where the address itself is already optional --
+          a reminder's placeholder already says "if anywhere", so a second
+          way to say the same thing is just more to look at. */}
+      {showNotApplicable && (
+        <label className="export-notes-toggle" style={{ marginTop: 4, marginBottom: 0 }}>
+          <input
+            type="checkbox"
+            checked={isNotApplicable(value)}
+            onChange={e => {
+              if (e.target.checked) {
+                onChange(NOT_APPLICABLE);
+                setConfirmedState(false);
+                setTidier(null);
+              } else {
+                onChange("");
+                setConfirmedState(false);
+              }
+            }}
+          />
+          <span>
+            <strong>Not applicable</strong>
+            <span className="export-row-desc">This job doesn&apos;t have a street address.</span>
+          </span>
+        </label>
+      )}
 
       {tidier && (
         <p className="matching-select-suggestion">
